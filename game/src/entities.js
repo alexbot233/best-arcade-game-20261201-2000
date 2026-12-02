@@ -47,6 +47,7 @@ export function resetCore(core) {
   core.y = ARENA_CENTER.y;
   core.vx = 0;
   core.vy = 0;
+  core.radius = CORE.radius;
   core.polarity = POLARITY.violet;
   core.flipTimer = 0;
   core.flipBuffer = 0;
@@ -69,13 +70,26 @@ export function flipCore(core) {
 function pushTrail(entity, max, step) {
   const trail = entity.trail;
   const last = trail[trail.length - 1];
-  if (last === undefined || Math.hypot(last.x - entity.x, last.y - entity.y) >= step) {
+  // Compare squared distances: the trail is updated every step, so avoid a square root.
+  const dx = last === undefined ? Infinity : last.x - entity.x;
+  const dy = last === undefined ? Infinity : last.y - entity.y;
+  if (dx * dx + dy * dy >= step * step) {
     trail.push({ x: entity.x, y: entity.y });
     if (trail.length > max) trail.shift();
   }
 }
 
 const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
+
+/** True once an entity has wandered this far past any edge of the arena. */
+function outsideArena(entity, margin) {
+  return (
+    entity.x < ARENA.left - margin ||
+    entity.x > ARENA.right + margin ||
+    entity.y < ARENA.top - margin ||
+    entity.y > ARENA.bottom + margin
+  );
+}
 
 /** Move the core with a smooth exponential response; movement answers on the same frame. */
 export function updateCore(core, moveX, moveY, dt) {
@@ -254,13 +268,7 @@ export function updateEnemy(enemy, dt, player, wave) {
     enemy.vy += ay * dt;
     enemy.x += enemy.vx * dt;
     enemy.y += enemy.vy * dt;
-    if (
-      enemy.age > 16 ||
-      enemy.x < ARENA.left - 170 ||
-      enemy.x > ARENA.right + 170 ||
-      enemy.y < ARENA.top - 170 ||
-      enemy.y > ARENA.bottom + 170
-    ) {
+    if (enemy.age > 16 || outsideArena(enemy, 170)) {
       enemy.dead = true;
     }
   } else if (enemy.type === TYPE.seeker || enemy.type === TYPE.wasp) {
@@ -332,13 +340,7 @@ export function updateEnemy(enemy, dt, player, wave) {
     }
     enemy.x += enemy.vx * dt;
     enemy.y += enemy.vy * dt;
-    if (
-      enemy.age > enemy.life ||
-      enemy.x < ARENA.left - 60 ||
-      enemy.x > ARENA.right + 60 ||
-      enemy.y < ARENA.top - 60 ||
-      enemy.y > ARENA.bottom + 60
-    ) {
+    if (enemy.age > enemy.life || outsideArena(enemy, 60)) {
       enemy.dead = true;
     }
   }

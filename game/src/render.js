@@ -14,19 +14,30 @@ import {
   LIVES,
   MONO,
   PHASE,
+  POLARITY,
   PULSE_RING,
 } from './config.js';
-import { TYPE, polarityColor, polarityName, TAU } from './entities.js';
+import { TYPE, polarityColor, TAU } from './entities.js';
 
 const formatNumber = (value) => Math.round(value).toLocaleString('en-US');
 const padScore = (value) => String(Math.max(0, Math.round(value))).padStart(6, '0');
+/** Cap the backing store: a 4x phone display buys no visible sharpness on vector neon. */
+const MAX_PIXEL_RATIO = 3;
+
+const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
+
+/** World-space callouts belong to live play only: title and game-over are framed cards. */
+function worldLabelsVisible(state) {
+  return state.phase !== PHASE.start && state.phase !== PHASE.gameover;
+}
 
 function withAlpha(hex, alpha) {
-  const value = hex.replace('#', '');
+  let value = hex.replace('#', '');
+  if (value.length === 3) value = value.split('').map((digit) => digit + digit).join('');
   const r = Number.parseInt(value.slice(0, 2), 16);
   const g = Number.parseInt(value.slice(2, 4), 16);
   const b = Number.parseInt(value.slice(4, 6), 16);
-  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+  return `rgba(${r}, ${g}, ${b}, ${Math.max(0, Math.min(1, alpha))})`;
 }
 
 function roundedRect(ctx, x, y, width, height, radius) {
@@ -46,10 +57,11 @@ function roundedRect(ctx, x, y, width, height, radius) {
 
 export function createRenderer(canvas) {
   const ctx = canvas.getContext('2d');
+  if (ctx === null) throw new Error('POLARITY PULSE: this browser did not provide a 2D canvas context.');
   const view = { scale: 1, x: 0, y: 0, ratio: 1 };
 
   function resize() {
-    const ratio = window.devicePixelRatio || 1;
+    const ratio = Math.min(MAX_PIXEL_RATIO, Math.max(1, window.devicePixelRatio || 1));
     const width = Math.max(1, Math.round(window.innerWidth * ratio));
     const height = Math.max(1, Math.round(window.innerHeight * ratio));
     canvas.width = width;
@@ -371,7 +383,7 @@ export function createRenderer(canvas) {
     ctx.beginPath();
     ctx.moveTo(-6, 0);
     ctx.lineTo(6, 0);
-    if (enemy.polarity === 1) {
+    if (enemy.polarity === POLARITY.violet) {
       ctx.moveTo(0, -6);
       ctx.lineTo(0, 6);
     }
@@ -418,7 +430,9 @@ export function createRenderer(canvas) {
 
   function drawPulseRing(state) {
     const mine = state.nearestMine;
-    if (mine === null || mine === undefined || state.phase === PHASE.gameover) return;
+    if (mine === null || mine === undefined || mine.dead || !worldLabelsVisible(state)) {
+      return;
+    }
     const color = polarityColor(mine.polarity);
     const close = state.book.closeCall > 0;
     const inside = Math.hypot(state.core.x - mine.x, state.core.y - mine.y) <= PULSE_RING.radius;
@@ -469,7 +483,10 @@ export function createRenderer(canvas) {
     ctx.stroke();
     ctx.restore();
 
-    text('PULSE RING ×2', mine.x, mine.y + PULSE_RING.radius + 18, 11, hot ? COLORS.white : color, {
+    // Keep the ring label inside the arena on both axes so it never clips the frame edge.
+    const labelX = clamp(mine.x, ARENA.left + 86, ARENA.right - 86);
+    const labelY = clamp(mine.y + PULSE_RING.radius + 18, ARENA.top + 18, ARENA.bottom - 10);
+    text('PULSE RING ×2', labelX, labelY, 11, hot ? COLORS.white : color, {
       weight: 700,
       spacing: 2,
       glow: hot ? 14 : 8,
@@ -554,7 +571,7 @@ export function createRenderer(canvas) {
     ctx.beginPath();
     ctx.moveTo(-6, 0);
     ctx.lineTo(6, 0);
-    if (core.polarity === 1) {
+    if (core.polarity === POLARITY.violet) {
       ctx.moveTo(0, -6);
       ctx.lineTo(0, 6);
     }
@@ -585,6 +602,23 @@ export function createRenderer(canvas) {
       ctx.setLineDash([6, 6]);
       ctx.beginPath();
       ctx.arc(0, 0, 38, 0, TAU);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // The flip cooldown doubles as a readable burst: a fresh polarity ring snaps out
+    // from the core on the same frame the key is pressed, then fades by the next flip.
+    if (core.flipTimer > 0) {
+      const t = 1 - core.flipTimer / CORE.flipCooldown;
+      ctx.save();
+      ctx.translate(core.x, core.y);
+      ctx.globalAlpha = (1 - t) * 0.75;
+      ctx.strokeStyle = color;
+      ctx.shadowColor = color;
+      ctx.shadowBlur = 18;
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.arc(0, 0, core.radius + 4 + t * 30, 0, TAU);
       ctx.stroke();
       ctx.restore();
     }
@@ -631,10 +665,16 @@ export function createRenderer(canvas) {
   }
 
   function drawWorldText(state) {
+    // Pulse-ring labels, score popups and the chain pill are world-space callouts. They
+    // are painted only while the arena is live, so neither the title nor the game-over
+    // card ever has a stray label touching the frame border.
+    if (!worldLabelsVisible(state)) return;
     for (const popup of state.book.popups) {
       const alpha = Math.max(0, popup.life / popup.max);
       const rise = (1 - alpha) * 22;
-      text(popup.text, popup.x, popup.y - rise, popup.size, popup.color, {
+      const x = clamp(popup.x, ARENA.left + 46, ARENA.right - 46);
+      const y = clamp(popup.y - rise, ARENA.top + 26, ARENA.bottom - 16);
+      text(popup.text, x, y, popup.size, popup.color, {
         weight: 800,
         glow: 10,
         alpha,
@@ -643,51 +683,104 @@ export function createRenderer(canvas) {
     }
     if (state.book.chain > 1) {
       const color = polarityColor(state.core.polarity);
-      text(`×${state.book.chain}`, state.core.x, state.core.y - 46, 27, COLORS.white, {
+      const label = `×${state.book.chain} CHAIN`;
+      const size = 20;
+      // Follow the core but stay a comfortable margin inside the arena frame.
+      const x = clamp(state.core.x, ARENA.left + 86, ARENA.right - 86);
+      const y = clamp(state.core.y - 48, ARENA.top + 36, ARENA.bottom - 22);
+      ctx.save();
+      ctx.font = `800 ${size}px ${FONT}`;
+      ctx.letterSpacing = '1px';
+      const width = ctx.measureText(label).width + 26;
+      ctx.globalAlpha = 0.92;
+      ctx.fillStyle = 'rgba(8, 8, 15, 0.84)';
+      roundedRect(ctx, x - width / 2, y - 19, width, 29, 7);
+      ctx.fill();
+      ctx.strokeStyle = withAlpha(color, 0.9);
+      ctx.lineWidth = 1.3;
+      ctx.shadowColor = color;
+      ctx.shadowBlur = 12;
+      ctx.stroke();
+      ctx.restore();
+      text(label, x, y, size, COLORS.white, {
         weight: 800,
-        glow: 14,
+        spacing: 1,
+        glow: 12,
         glowColor: color,
-        font: MONO,
       });
+      const fraction = clamp(state.book.chainTimer / CHAIN.window, 0, 1);
+      ctx.save();
+      ctx.fillStyle = 'rgba(42, 44, 68, 0.85)';
+      ctx.fillRect(x - width / 2 + 4, y + 6, width - 8, 2);
+      ctx.fillStyle = color;
+      ctx.shadowColor = color;
+      ctx.shadowBlur = 6;
+      ctx.fillRect(x - width / 2 + 4, y + 6, (width - 8) * fraction, 2);
+      ctx.restore();
     }
     if (state.book.closeCall > 0) {
       const close = state.book.closeCall;
-      const alpha = Math.min(1, close / 0.3);
+      const alpha = Math.min(1, close / 0.25);
       const progress = 1 - close / PULSE_RING.closeCall;
       const cx = state.core.x;
       const cy = state.core.y;
+
+      // A short white/amber burst at the instant of the payout, then two expanding rings.
+      const burst = clamp((close - (PULSE_RING.closeCall - 0.16)) / 0.16, 0, 1);
+      if (burst > 0) {
+        ctx.save();
+        ctx.globalCompositeOperation = 'lighter';
+        const flash = ctx.createRadialGradient(cx, cy, 8, cx, cy, 180);
+        flash.addColorStop(0, `rgba(255, 255, 255, ${0.24 * burst})`);
+        flash.addColorStop(0.45, `rgba(255, 179, 71, ${0.12 * burst})`);
+        flash.addColorStop(1, 'rgba(255, 179, 71, 0)');
+        ctx.fillStyle = flash;
+        ctx.beginPath();
+        ctx.arc(cx, cy, 180, 0, TAU);
+        ctx.fill();
+        ctx.restore();
+      }
+
       // A shockwave and a high-contrast plate: the close-call payout is the best beat
       // in the game, so it gets the loudest non-lethal feedback.
       ctx.save();
-      ctx.globalAlpha = alpha * 0.85;
+      ctx.globalAlpha = alpha * 0.9;
       ctx.strokeStyle = COLORS.white;
       ctx.shadowColor = COLORS.danger;
-      ctx.shadowBlur = 18;
-      ctx.lineWidth = 2.5 * alpha + 0.5;
+      ctx.shadowBlur = 22;
+      ctx.lineWidth = 3 * alpha + 0.5;
       ctx.beginPath();
-      ctx.arc(cx, cy, 40 + progress * 72, 0, TAU);
+      ctx.arc(cx, cy, 36 + progress * 80, 0, TAU);
+      ctx.stroke();
+      ctx.strokeStyle = withAlpha(COLORS.amber, 0.7 * alpha);
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.arc(cx, cy, 52 + progress * 56, 0, TAU);
       ctx.stroke();
       ctx.restore();
 
       const label = state.book.closeCallText === '' ? 'CLOSE CALL ×2' : state.book.closeCallText;
-      const size = 19;
+      const size = 21;
       ctx.save();
       ctx.font = `800 ${size}px ${FONT}`;
       ctx.letterSpacing = '2px';
-      const width = ctx.measureText(label).width + 30;
-      const plateY = cy - 100;
+      const width = ctx.measureText(label).width + 40;
+      const plateX = clamp(cx, ARENA.left + width / 2 + 10, ARENA.right - width / 2 - 10);
+      const plateY = clamp(cy - 104, ARENA.top + 40, ARENA.bottom - 26);
       ctx.globalAlpha = alpha;
-      ctx.fillStyle = 'rgba(8, 8, 15, 0.82)';
-      roundedRect(ctx, cx - width / 2, plateY - 20, width, 29, 8);
+      ctx.fillStyle = 'rgba(8, 8, 15, 0.9)';
+      roundedRect(ctx, plateX - width / 2, plateY - 22, width, 32, 8);
       ctx.fill();
-      ctx.strokeStyle = withAlpha(COLORS.white, 0.7);
-      ctx.lineWidth = 1.2;
+      ctx.strokeStyle = withAlpha(COLORS.amber, 0.95);
+      ctx.lineWidth = 1.4;
+      ctx.shadowColor = COLORS.amber;
+      ctx.shadowBlur = 10;
       ctx.stroke();
       ctx.restore();
-      text(label, cx, plateY, size, COLORS.white, {
+      text(label, plateX, plateY, size, COLORS.white, {
         weight: 800,
         spacing: 2,
-        glow: 14,
+        glow: 18,
         glowColor: COLORS.danger,
         alpha,
       });
@@ -713,28 +806,51 @@ export function createRenderer(canvas) {
     const color = polarityColor(state.core.polarity);
     for (let index = 0; index < LIVES; index += 1) {
       const alive = index < state.lives;
-      const x = 1240 - index * 34;
-      const y = 60;
+      const x = 1240 - index * 36;
+      const y = 62;
       ctx.save();
       ctx.translate(x, y);
-      ctx.rotate(Math.PI / 6);
+      // Each pip is a miniature version of the player's core: a glowing orb inside a
+      // ring. When a life is gone the orb goes dark but the socket stays, so the row
+      // still reads as "three cores, two left" at a glance.
+      ctx.strokeStyle = alive ? withAlpha(color, 0.95) : 'rgba(86, 90, 124, 0.45)';
+      ctx.lineWidth = alive ? 2 : 1.4;
       if (alive) {
         ctx.shadowColor = color;
-        ctx.shadowBlur = 12;
-        ctx.fillStyle = withAlpha(color, 0.22);
-      } else {
-        ctx.fillStyle = 'rgba(42, 44, 68, 0.4)';
+        ctx.shadowBlur = 14;
       }
-      roundedRect(ctx, -9, -9, 18, 18, 4);
-      ctx.fill();
-      ctx.strokeStyle = alive ? color : 'rgba(86, 90, 124, 0.5)';
-      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.arc(0, 0, 10, 0, TAU);
       ctx.stroke();
       if (alive) {
-        ctx.fillStyle = COLORS.white;
+        const orb = ctx.createRadialGradient(-2, -3, 1, 0, 0, 7);
+        orb.addColorStop(0, '#ffffff');
+        orb.addColorStop(0.42, color);
+        orb.addColorStop(1, withAlpha(color, 0.28));
+        ctx.fillStyle = orb;
+        ctx.shadowBlur = 10;
         ctx.beginPath();
-        ctx.arc(0, 0, 2.4, 0, TAU);
+        ctx.arc(0, 0, 6.5, 0, TAU);
         ctx.fill();
+        ctx.shadowBlur = 0;
+        ctx.strokeStyle = 'rgba(8, 8, 15, 0.72)';
+        ctx.lineWidth = 1.4;
+        const plus = state.core.polarity === POLARITY.violet;
+        ctx.beginPath();
+        ctx.moveTo(-3, 0);
+        ctx.lineTo(3, 0);
+        if (plus) {
+          ctx.moveTo(0, -3);
+          ctx.lineTo(0, 3);
+        }
+        ctx.stroke();
+      } else {
+        ctx.strokeStyle = 'rgba(86, 90, 124, 0.38)';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(-4.5, 4.5);
+        ctx.lineTo(4.5, -4.5);
+        ctx.stroke();
       }
       ctx.restore();
     }
@@ -786,41 +902,33 @@ export function createRenderer(canvas) {
       spacing: 1,
     });
 
-    if (book.chain > 1) {
-      const color = polarityColor(state.core.polarity);
-      text(`CHAIN ×${book.chain}`, 640, 126, 21, COLORS.white, {
-        font: MONO,
-        weight: 800,
-        glow: 10,
-        glowColor: color,
-      });
-      const fraction = Math.max(0, Math.min(1, book.chainTimer / CHAIN.window));
-      ctx.save();
-      ctx.fillStyle = 'rgba(42, 44, 68, 0.6)';
-      ctx.fillRect(560, 132, 160, 3);
-      ctx.fillStyle = color;
-      ctx.shadowColor = color;
-      ctx.shadowBlur = 8;
-      ctx.fillRect(560, 132, 160 * fraction, 3);
-      ctx.restore();
-    }
-
+    // The chain itself lives beside the core (drawWorldText), where the player is looking.
     text('CORES', 1238, 34, 11, COLORS.muted, { align: 'right', weight: 700, spacing: 4 });
     drawLifePips(state);
 
-    text('WASD / ARROWS MOVE   ·   SPACE / CLICK FLIP   ·   M MUTE', 36, 692, 10, COLORS.muted, {
-      align: 'left',
-      spacing: 1,
-    });
+    text(
+      state.muted
+        ? 'WASD / ARROWS MOVE   ·   SPACE / CLICK FLIP   ·   M SOUND OFF'
+        : 'WASD / ARROWS MOVE   ·   SPACE / CLICK FLIP   ·   M MUTE',
+      36,
+      692,
+      10,
+      state.muted ? COLORS.amber : COLORS.muted,
+      { align: 'left', spacing: 1 },
+    );
     text('NEAREST MINE DRAWS THE PULSE RING · ABSORB INSIDE FOR ×2', 1244, 692, 10, COLORS.muted, {
       align: 'right',
       spacing: 1,
     });
-    if (state.lastDeath !== '' && state.phase !== PHASE.start) {
+    if (state.lastDeath !== '' && state.phase !== PHASE.gameover) {
+      // During live play the reason stays on the bottom line; the game-over card repeats
+      // it in its own panel, so it is not painted twice there.
+      const fresh = Math.min(1, Math.max(0, state.deathLife / 1.6));
       text(state.lastDeath, 640, 714, 15, COLORS.danger, {
         weight: 800,
         spacing: 2,
-        glow: 12,
+        glow: 10 + fresh * 10,
+        alpha: 0.82 + fresh * 0.18,
       });
     }
 
@@ -1206,7 +1314,7 @@ export function createRenderer(canvas) {
       drawStart(state);
     } else {
       drawHud(state);
-      if (state.phase === PHASE.paused) drawPaused(state);
+      if (state.phase === PHASE.paused) drawPaused();
       else if (state.phase === PHASE.gameover) drawGameOver(state);
     }
 

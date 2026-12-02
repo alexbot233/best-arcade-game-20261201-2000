@@ -13,6 +13,7 @@ import {
   COLORS,
   CORE,
   ENEMY,
+  FEEDBACK,
   LIVES,
   PHASE,
   POLARITY,
@@ -39,7 +40,7 @@ import {
   updateEnemy,
 } from './entities.js';
 import { createScorebook } from './score.js';
-import { mineTarget, planWave, waveSubtitle } from './waves.js';
+import { dartSpeedScale, mineTarget, planWave, waveSubtitle } from './waves.js';
 
 const TAU = Math.PI * 2;
 const pad2 = (value) => String(value).padStart(2, '0');
@@ -54,7 +55,7 @@ export function createWorld(random, audio = null) {
     time: 0,
     wave: 1,
     waveTime: 0,
-    plan: planWave(1, random),
+    plan: planWave(1),
     nextEvent: 0,
     ringWarn: 0,
     ringWarned: false,
@@ -73,6 +74,7 @@ export function createWorld(random, audio = null) {
     deathLife: 0,
     shake: 0,
     slowmo: 0,
+    hitstop: 0,
     damageFlash: 0,
     hintTimer: 0,
     banner: { title: '', sub: '', life: 0, max: 1 },
@@ -190,7 +192,7 @@ export function createWorld(random, audio = null) {
   function spawnDartRing() {
     const count = WAVES.ringCount;
     const base = random.angle();
-    const scale = 1 + 0.06 * (state.wave - 1);
+    const scale = dartSpeedScale(state.wave);
     for (let index = 0; index < count; index += 1) {
       const angle = base + (index / count) * TAU;
       const radius = WAVES.ringRadius + random.range(-10, 10);
@@ -214,7 +216,7 @@ export function createWorld(random, audio = null) {
   function beginWave(wave) {
     state.wave = wave;
     state.waveTime = 0;
-    state.plan = planWave(wave, random);
+    state.plan = planWave(wave);
     state.nextEvent = 0;
     state.ringWarned = false;
     state.ringSpawned = false;
@@ -222,8 +224,8 @@ export function createWorld(random, audio = null) {
     state.banner = {
       title: `WAVE ${pad2(wave)}`,
       sub: waveSubtitle(wave),
-      life: 2.0,
-      max: 2.0,
+      life: FEEDBACK.waveBannerLife,
+      max: FEEDBACK.waveBannerLife,
     };
     const target = mineTarget(wave);
     while (state.mines.length < target) spawnMineNow();
@@ -264,8 +266,12 @@ export function createWorld(random, audio = null) {
   }
 
   function insidePulseRing() {
-    const mine = state.nearestMine;
-    return mine !== null && mine !== undefined && distance(core, mine) <= PULSE_RING.radius;
+    // Ask the live mine list rather than last frame's cached nearest, so a payout is
+    // never awarded against a mine that already moved or detonated this step.
+    for (const mine of state.mines) {
+      if (!mine.dead && distance(core, mine) <= PULSE_RING.radius) return true;
+    }
+    return false;
   }
 
   // ------------------------------------------------------------ combat
@@ -273,12 +279,13 @@ export function createWorld(random, audio = null) {
   function loseLife(reason) {
     if (state.phase !== PHASE.playing || core.invuln > 0) return;
     state.lastDeath = reason;
-    state.deathLife = 6;
+    state.deathLife = FEEDBACK.deathReasonLife;
     state.lives = Math.max(0, state.lives - 1);
     core.invuln = CORE.invulnerable;
-    state.slowmo = 0.8;
-    state.shake = 34;
-    state.damageFlash = 1;
+    state.hitstop = FEEDBACK.hitstop;
+    state.slowmo = FEEDBACK.slowmo;
+    state.shake = FEEDBACK.shake;
+    state.damageFlash = FEEDBACK.damageFlash;
     score.breakChain('CORE BREACH');
     addParticles(core.x, core.y, COLORS.danger, 32, 280, 4);
     addParticles(core.x, core.y, COLORS.white, 14, 210, 3);
@@ -288,15 +295,27 @@ export function createWorld(random, audio = null) {
     // The shockwave clears the immediate neighbourhood so the invulnerability matters.
     for (const enemy of state.enemies) {
       const d = distance(core, enemy);
-      if (d < 200) {
+      if (d < CORE.deathPushRadius) {
         const angle = Math.atan2(enemy.y - core.y, enemy.x - core.x);
-        enemy.vx += Math.cos(angle) * 260;
-        enemy.vy += Math.sin(angle) * 260;
+        enemy.vx += Math.cos(angle) * CORE.deathPushSpeed;
+        enemy.vy += Math.sin(angle) * CORE.deathPushSpeed;
         enemy.burn = 0;
       }
     }
+    // Mines are heavy, but one parked on the core would turn the grace period into an
+    // unavoidable second death. Shove them well clear too.
+    for (const mine of state.mines) {
+      if (mine.dead) continue;
+      const d = distance(core, mine);
+      if (d < CORE.deathPushRadius) {
+        const angle = Math.atan2(mine.y - core.y, mine.x - core.x);
+        const shove = CORE.deathPushSpeed * 1.3;
+        mine.vx += Math.cos(angle) * shove;
+        mine.vy += Math.sin(angle) * shove;
+      }
+    }
     for (const bullet of state.bullets) {
-      if (distance(core, bullet) < 210) bullet.dead = true;
+      if (distance(core, bullet) < CORE.deathClearRadius) bullet.dead = true;
     }
     if (state.lives === 0) {
       state.phase = PHASE.gameover;
@@ -304,12 +323,12 @@ export function createWorld(random, audio = null) {
       score.registerBest();
       play('gameOver');
     } else {
-      state.banner = { title: 'CORE BREACH', sub: reason, life: 1.6, max: 1.6 };
+      state.banner = { title: 'CORE BREACH', sub: reason, life: FEEDBACK.bannerLife, max: FEEDBACK.bannerLife };
     }
   }
 
   function firePulseBullet(enemy) {
-    if (state.bullets.length >= 18) return;
+    if (state.bullets.length >= ENEMY.bullet.maxAlive) return;
     // Spawn clear of the core, then arm: the absorbed enemy becomes a visible charge
     // that gives the player a beat to dodge or flip to its colour.
     const dx = enemy.x - core.x;
@@ -333,19 +352,21 @@ export function createWorld(random, audio = null) {
       addParticles(enemy.x, enemy.y, COLORS.white, 10, 230, 3);
       addShock(enemy.x, enemy.y, COLORS.white, 0.62, 3);
       addShock(enemy.x, enemy.y, polarityColor(enemy.polarity), 0.46, 2);
-      state.shake = Math.max(state.shake, 7);
+      state.shake = Math.max(state.shake, FEEDBACK.closeCallShake);
       score.flash('CLOSE CALL ×2', COLORS.white, 0.9);
       play('closeCall');
     }
     play('absorb', result.chain);
     if (result.chainUp) play('chainUp', result.mult);
-    if (state.wave >= 6) firePulseBullet(enemy);
+    if (state.wave >= WAVES.pulseBulletWave) firePulseBullet(enemy);
   }
 
   function hitEnemy(enemy, dt) {
-    enemy.burn = Math.max(0, enemy.burn - dt * 2);
-    if (core.invuln > 0) return;
-    if (distance(core, enemy) > core.radius + enemy.radius) return;
+    if (core.invuln > 0 || distance(core, enemy) > core.radius + enemy.radius) {
+      // A burn only builds while the core is actually pinned in a same-polarity field.
+      enemy.burn = Math.max(0, enemy.burn - dt * 2);
+      return;
+    }
     if (enemy.type === TYPE.dart) {
       // A dart is debris, not food: it only breaks the chain.
       enemy.dead = true;
@@ -359,14 +380,14 @@ export function createWorld(random, audio = null) {
       absorbEnemy(enemy);
       return;
     }
-    if (state.wave >= 6) {
+    if (state.wave >= WAVES.pulseBulletWave) {
       enemy.burn += dt;
       if (enemy.burn >= 0.55) {
         const label = enemy.type === TYPE.seeker ? 'VIOLET SEEKER' : 'AMBER WASP';
         loseLife(`${label} HELD AT ${polarityName(core.polarity)} POLARITY`);
       }
     } else if (state.hintTimer <= 0) {
-      state.hintTimer = 3;
+      state.hintTimer = FEEDBACK.hintCooldown;
       score.flash('SAME POLARITY: FLIP TO ABSORB', polarityColor(enemy.polarity), 1.2);
     }
   }
@@ -380,7 +401,7 @@ export function createWorld(random, audio = null) {
       addParticles(mine.x, mine.y, COLORS.white, 34, 300, 4.5);
       addParticles(mine.x, mine.y, polarityColor(mine.polarity), 20, 210, 3.5);
       addShock(mine.x, mine.y, COLORS.white, 0.9, 4);
-      state.shake = Math.max(state.shake, 18);
+      state.shake = Math.max(state.shake, FEEDBACK.mineShake);
       play('mine');
       if (result.chainUp) play('chainUp', result.mult);
     } else {
@@ -417,6 +438,7 @@ export function createWorld(random, audio = null) {
         continue;
       }
       hitEnemy(enemy, dt);
+      if (state.phase !== PHASE.playing) return;
       if (enemy.dead) state.enemies.splice(index, 1);
     }
   }
@@ -473,11 +495,11 @@ export function createWorld(random, audio = null) {
     if (state.hintTimer > 0) state.hintTimer = Math.max(0, state.hintTimer - dt);
     if (state.deathLife > 0) state.deathLife = Math.max(0, state.deathLife - dt);
     state.ringWarn = Math.max(0, state.ringWarn - dt);
-    state.damageFlash = Math.max(0, state.damageFlash - dt * 2.2);
+    state.damageFlash = Math.max(0, state.damageFlash - dt * FEEDBACK.damageFlashDecay);
   }
 
   function decayShake(dt) {
-    state.shake = Math.max(0, state.shake - dt * 38);
+    state.shake = Math.max(0, state.shake - dt * FEEDBACK.shakeDecay);
   }
 
   function update(dt, move = { x: 0, y: 0 }) {
@@ -500,10 +522,17 @@ export function createWorld(random, audio = null) {
     score.tick(dt);
     updateBanner(dt);
     decayShake(dt);
+    if (state.hitstop > 0) {
+      // Hold the whole simulation for a few real frames after a core is lost. Particles
+      // and the red flash still move, so the hit reads as an impact rather than a stall.
+      state.hitstop = Math.max(0, state.hitstop - dt);
+      updateParticles(dt);
+      return;
+    }
     let simDt = dt;
     if (state.slowmo > 0) {
       state.slowmo = Math.max(0, state.slowmo - dt);
-      simDt = dt * 0.18;
+      simDt = dt * FEEDBACK.slowmoScale;
     }
 
     state.waveTime += simDt;
@@ -515,6 +544,12 @@ export function createWorld(random, audio = null) {
     updateCore(core, move.x, move.y, simDt);
     if (core.flipBuffer > 0 && canFlip(core)) applyFlip();
     updateEnemies(simDt);
+    // The final hit ends the run inside updateEnemies: let the burst finish this frame
+    // instead of moving mines and bullets after the game-over card is already up.
+    if (state.phase !== PHASE.playing) {
+      updateParticles(dt);
+      return;
+    }
     updateMines(simDt);
     updateBullets(simDt);
     updateParticles(dt);
@@ -534,6 +569,7 @@ export function createWorld(random, audio = null) {
     state.deathLife = 0;
     state.shake = 0;
     state.slowmo = 0;
+    state.hitstop = 0;
     state.damageFlash = 0;
     state.hintTimer = 0;
     state.mineSequence = 0;
@@ -592,13 +628,14 @@ export function createWorld(random, audio = null) {
     state.time = 11.7;
     state.wave = 3;
     state.waveTime = 2.35;
-    state.plan = planWave(3, random);
+    state.plan = planWave(3);
     state.nextEvent = 0;
     state.lives = 3;
     state.lastDeath = '';
     state.deathLife = 0;
     state.shake = 0;
     state.slowmo = 0;
+    state.hitstop = 0;
     state.damageFlash = 0;
     state.ringWarn = 0;
     state.banner = { title: '', sub: '', life: 0, max: 1 };
@@ -670,6 +707,7 @@ export function createWorld(random, audio = null) {
     state.waveTime = 0;
     state.shake = 0;
     state.slowmo = 0;
+    state.hitstop = 0;
     state.damageFlash = 0;
     state.ringWarn = 0;
     state.banner = { title: '', sub: '', life: 0, max: 1 };
@@ -727,6 +765,7 @@ export function createWorld(random, audio = null) {
       state.deathLife = 0;
       state.shake = 0;
       state.slowmo = 0;
+      state.hitstop = 0;
       state.damageFlash = 0;
       state.banner = { title: '', sub: '', life: 0, max: 1 };
       buildTitleScene();
@@ -734,8 +773,6 @@ export function createWorld(random, audio = null) {
       // whatever this browser happens to have stored from an earlier session.
       book.best = 12860;
       book.newBest = false;
-      state.phase = PHASE.start;
-      state.time = 2.6;
     }
   }
 

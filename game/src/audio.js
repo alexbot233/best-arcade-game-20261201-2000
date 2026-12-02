@@ -4,6 +4,8 @@
 
 import { MUTE_KEY } from './config.js';
 
+const MASTER_VOLUME = 0.32;
+
 function readMuted() {
   try {
     return window.localStorage.getItem(MUTE_KEY) === '1';
@@ -25,6 +27,15 @@ export function createAudio() {
   let master = null;
   let muted = readMuted();
 
+  /** Fade the master bus instead of cutting it, so a mute never clicks. */
+  function setMasterGain(value) {
+    if (context === null || master === null) return;
+    const now = context.currentTime;
+    master.gain.cancelScheduledValues(now);
+    master.gain.setValueAtTime(master.gain.value, now);
+    master.gain.linearRampToValueAtTime(value, now + 0.03);
+  }
+
   function ensure() {
     if (context === null) {
       const AudioContextClass = window.AudioContext || window.webkitAudioContext;
@@ -35,8 +46,16 @@ export function createAudio() {
         return null;
       }
       master = context.createGain();
-      master.gain.value = muted ? 0 : 0.32;
-      master.connect(context.destination);
+      master.gain.value = muted ? 0 : MASTER_VOLUME;
+      // A gentle limiter keeps a mine blast plus a chain of absorbs from clipping.
+      const limiter = context.createDynamicsCompressor();
+      limiter.threshold.value = -18;
+      limiter.knee.value = 10;
+      limiter.ratio.value = 8;
+      limiter.attack.value = 0.003;
+      limiter.release.value = 0.2;
+      master.connect(limiter);
+      limiter.connect(context.destination);
     }
     if (context.state === 'suspended') context.resume().catch(() => {});
     return context;
@@ -64,7 +83,7 @@ export function createAudio() {
     oscillator.stop(start + duration + 0.02);
   }
 
-  /** A burst of filtered noise for impacts. */
+  /** A burst of filtered noise for impacts, faded out so the end never clicks. */
   function noise(duration, volume, lowpass = 900) {
     if (muted) return;
     const ctx = ensure();
@@ -75,7 +94,7 @@ export function createAudio() {
     let seed = 0x51f15e;
     for (let i = 0; i < frames; i += 1) {
       seed = (seed * 1664525 + 1013904223) >>> 0;
-      data[i] = (seed / 2147483648 - 1) * (1 - i / frames);
+      data[i] = (seed / 4294967296) * 2 - 1;
     }
     const source = ctx.createBufferSource();
     source.buffer = buffer;
@@ -83,11 +102,14 @@ export function createAudio() {
     filter.type = 'lowpass';
     filter.frequency.value = lowpass;
     const gain = ctx.createGain();
-    gain.gain.value = volume;
+    const now = ctx.currentTime;
+    gain.gain.setValueAtTime(Math.max(0.0002, volume), now);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
     source.connect(filter);
     filter.connect(gain);
     gain.connect(master);
-    source.start();
+    source.start(now);
+    source.stop(now + duration);
   }
 
   return {
@@ -100,7 +122,7 @@ export function createAudio() {
     },
     toggleMute() {
       muted = !muted;
-      if (master !== null) master.gain.value = muted ? 0 : 0.32;
+      setMasterGain(muted ? 0 : MASTER_VOLUME);
       saveMuted(muted);
       if (!muted) tone(660, 0.07, { type: 'square', volume: 0.1 });
       return muted;

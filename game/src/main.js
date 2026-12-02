@@ -23,7 +23,9 @@ const MAX_FRAME = 0.25;
 const MAX_STEPS = 8;
 
 const params = new URLSearchParams(window.location.search);
-const shot = params.get('shot');
+const SHOT_NAMES = new Set(['start', 'play', 'end']);
+const requestedShot = params.get('shot');
+const shot = requestedShot !== null && SHOT_NAMES.has(requestedShot) ? requestedShot : null;
 const seedParam = Number.parseInt(params.get('seed') ?? '', 10);
 const seed = Number.isInteger(seedParam) ? seedParam >>> 0 : Math.floor(Math.random() * 4294967296) >>> 0;
 
@@ -61,6 +63,7 @@ function runGame() {
   let last = performance.now();
   let lastPhase = world.state.phase;
   let lastLives = world.state.lives;
+  let lastWave = world.state.wave;
 
   function handleActions(actions) {
     if (actions & ACTION_MUTE) {
@@ -73,6 +76,7 @@ function runGame() {
         audio.unlock();
         world.startGame();
         accumulator = 0;
+        lastWave = world.state.wave;
         announce(`Wave 1. ${world.state.lives} cores.`);
       }
       return;
@@ -98,14 +102,25 @@ function runGame() {
     const phase = world.state.phase;
     if (phase !== lastPhase) {
       if (phase === PHASE.gameover) {
-        announce(`Game over. Final score ${world.state.book.score}. Best ${world.state.book.best}. Press Enter to restart.`);
+        announce(`Game over at wave ${world.state.wave}. Final score ${world.state.book.score}. Best ${world.state.book.best}. Press Enter to restart.`);
       } else if (phase === PHASE.paused) {
         announce('Paused.');
       }
       lastPhase = phase;
     }
+    if (world.state.wave !== lastWave) {
+      if (world.state.phase === PHASE.playing) {
+        announce(`Wave ${world.state.wave}. ${world.state.lives} cores.`);
+      }
+      lastWave = world.state.wave;
+    }
     if (world.state.lives !== lastLives) {
-      if (world.state.lives > 0) announce(`Core hit. ${world.state.lives} cores left. ${world.state.lastDeath}.`);
+      // Announce a lost core only; a restart raises the count back to three and has its
+      // own "Wave 1" message, so it must not masquerade as a hit.
+      if (world.state.lives < lastLives && world.state.lives > 0) {
+        const reason = world.state.lastDeath === '' ? '' : ` ${world.state.lastDeath}.`;
+        announce(`Core hit. ${world.state.lives} cores left.${reason}`);
+      }
       lastLives = world.state.lives;
     }
   }
@@ -149,5 +164,5 @@ function runGame() {
   window.requestAnimationFrame(frame);
 }
 
-if (shot !== null && shot !== '') runShot(shot);
+if (shot !== null) runShot(shot);
 else runGame();

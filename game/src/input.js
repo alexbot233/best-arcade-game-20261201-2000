@@ -47,13 +47,27 @@ export function createInput(target) {
     setHeld(event.code, false);
   });
 
-  // A key released while the tab is hidden never sends keyup: let go of everything on blur.
-  window.addEventListener('blur', () => held.clear());
+  // A key released while the tab is hidden never sends keyup: let go of everything
+  // whenever focus can have moved away. Both events are needed because some browsers
+  // fire only one of them when switching tabs or apps.
+  function releaseHeldKeys() {
+    held.clear();
+  }
+  window.addEventListener('blur', releaseHeldKeys);
+  window.addEventListener('pagehide', releaseHeldKeys);
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) releaseHeldKeys();
+  });
 
   target.addEventListener('pointerdown', (event) => {
+    // Only the primary button flips: a right-click should not cost a deliberate action.
+    if (event.button !== 0) return;
     event.preventDefault();
     actions |= ACTION_CONFIRM | ACTION_FLIP;
   });
+
+  // The canvas is a game surface, not a document: suppress the browser menu on it.
+  target.addEventListener('contextmenu', (event) => event.preventDefault());
 
   return {
     /** The held movement as a unit vector; {x:0, y:0} when still or when opposites cancel. */

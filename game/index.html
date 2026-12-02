@@ -2,20 +2,59 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#0a0a12">
+<meta name="color-scheme" content="dark">
+<meta name="description" content="POLARITY PULSE: flip between violet and amber, absorb the opposite polarity, and detonate striped neutron mines for the biggest payout.">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230a0a12'/%3E%3Ccircle cx='16' cy='16' r='9' fill='%23b46bff'/%3E%3Cpath d='M11 16h10M16 11v10' stroke='%23f4f6ff' stroke-width='2'/%3E%3C/svg%3E">
 <title>POLARITY PULSE</title>
 <style>
-  html, body { margin: 0; height: 100%; overflow: hidden; background: #0a0a12; }
-  #game { position: fixed; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; cursor: crosshair; }
-  /* Read aloud, never shown: the status line screen readers announce. */
-  #status { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  html, body {
+    margin: 0;
+    height: 100%;
+    overflow: hidden;
+    overscroll-behavior: none;
+    background: #0a0a12;
+    color-scheme: dark;
+  }
+  #game {
+    position: fixed;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    display: block;
+    touch-action: none;
+    cursor: crosshair;
+    -webkit-tap-highlight-color: transparent;
+    -webkit-user-select: none;
+    user-select: none;
+  }
+  /* Read aloud, never shown: the controls and the live status line. */
+  #status, #controls {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  #fallback {
+    position: fixed;
+    inset: 0;
+    display: grid;
+    place-items: center;
+    padding: 2rem;
+    font: 600 16px/1.5 system-ui, sans-serif;
+    text-align: center;
+    color: #f4f6ff;
+  }
 </style>
 </head>
 <body>
-<canvas id="game" aria-label="POLARITY PULSE: move the glowing core, flip between violet and amber, absorb enemies of the opposite polarity and detonate striped mines at matching polarity"></canvas>
+<canvas id="game" role="img" aria-describedby="controls" aria-label="POLARITY PULSE: move the glowing core with WASD or arrows, flip between violet and amber with Space or a click, absorb enemies of the opposite polarity, and detonate striped mines at matching polarity">POLARITY PULSE needs a browser with canvas support.</canvas>
+<p id="controls">WASD or arrow keys move. Space or left click flips polarity. M mutes. P pauses. Enter or click starts and restarts instantly.</p>
 <p id="status" role="status" aria-live="polite"></p>
+<noscript><p id="fallback">POLARITY PULSE needs JavaScript enabled to run.</p></noscript>
 <script type="module" src="./src/main.js"></script>
 </body>
 </html>

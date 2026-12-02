@@ -7,8 +7,9 @@ import { BEST_KEY, CHAIN, COLORS, PULSE_RING, SCORE } from './config.js';
 
 function readBest() {
   try {
-    const value = Number.parseInt(window.localStorage.getItem(BEST_KEY) ?? '0', 10);
-    return Number.isFinite(value) && value > 0 ? value : 0;
+    const stored = window.localStorage.getItem(BEST_KEY);
+    const value = stored === null ? 0 : Number(stored);
+    return Number.isFinite(value) && value > 0 ? Math.floor(value) : 0;
   } catch {
     return 0;
   }
@@ -19,7 +20,7 @@ const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
 export function createScorebook(initialBest = readBest()) {
   const book = {
     score: 0,
-    best: Math.max(0, initialBest | 0),
+    best: Number.isFinite(initialBest) ? Math.max(0, Math.floor(initialBest)) : 0,
     chain: 0,
     chainTimer: 0,
     peak: 0,
@@ -97,6 +98,7 @@ export function createScorebook(initialBest = readBest()) {
 
     /** Detonate a mine at matching polarity: the big risk payout. */
     addMine(wave, x, y, color) {
+      const before = multiplier();
       touchChain();
       const mult = multiplier();
       const gain = Math.round(SCORE.mineBase * wave * mult);
@@ -105,7 +107,7 @@ export function createScorebook(initialBest = readBest()) {
       book.bump = 1;
       addPopup(x, y - 26, `MINE +${gain}`, COLORS.white, 1.5, 22);
       flash('MINE DETONATED', color, 1.3);
-      return { gain, mult, chain: book.chain, chainUp: true };
+      return { gain, mult, chain: book.chain, chainUp: mult > before };
     },
 
     /** A pulse bullet disarmed by matching its colour. */
@@ -157,14 +159,6 @@ export function createScorebook(initialBest = readBest()) {
         saveBest(book.best);
       }
       return book.best;
-    },
-
-    saveBest() {
-      try {
-        window.localStorage.setItem(BEST_KEY, String(book.best));
-      } catch {
-        // Storage can be off: the best then lasts this visit only.
-      }
     },
   };
 }
